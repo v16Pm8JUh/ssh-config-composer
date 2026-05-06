@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../lib/merge.sh
+. "$SCRIPT_DIR/../lib/merge.sh"
+
+TMP_FILE=""
+cleanup() {
+  if [[ -n $TMP_FILE ]]; then
+    rm -f "$TMP_FILE"
+  fi
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'USAGE'
+Usage: ssh-config-build [options]
+
+Compose an OpenSSH client config from ordered *.conf fragments.
+
+Options:
+  --fragments DIR   directory containing fragments (default: .)
+  --output FILE     write config to FILE instead of stdout
+  --list            list fragment files in merge order
+  --strict          fail when duplicate Host patterns are found
+  -h, --help        show this help
+
+Fragments are merged by filename order. Include directives are expanded
+relative to the fragment that contains them.
+USAGE
+}
+
+main() {
+  local fragments="."
+  local output=""
+  local strict=0
+  local list=0
+
+  while (($#)); do
+    case $1 in
+      --fragments)
+        [[ $# -ge 2 ]] || die "missing value for --fragments"
+        fragments=$2
+        shift 2
+        ;;
+      --fragments=*)
+        fragments=${1#*=}
+        shift
+        ;;
+      --output)
+        [[ $# -ge 2 ]] || die "missing value for --output"
+        output=$2
+        shift 2
+        ;;
+      --output=*)
+        output=${1#*=}
+        shift
+        ;;
+      --strict)
+        strict=1
+        shift
+        ;;
+      --list)
+        list=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      *)
+        die "unknown argument: $1"
+        ;;
+    esac
+  done
+
+  [[ -d $fragments ]] || die "fragment directory not found: $fragments"
+
+  if (( list )); then
+    fragment_files "$fragments"
+    return 0
+  fi
+
+  TMP_FILE=$(mktemp "${TMPDIR:-/tmp}/ssh-config-build.XXXXXX") || die "cannot create temporary file"
+  render_config "$fragments" > "$TMP_FILE"
+
+  if (( strict )); then
+    assert_unique_hosts "$TMP_FILE" || die "strict mode: duplicate Host patterns detected"
+  fi
+
+  if [[ -n $output ]]; then
+    mv "$TMP_FILE" "$output"
+    TMP_FILE=""
+  else
+    cat "$TMP_FILE"
+  fi
+}
+
+main "$@"
